@@ -12,13 +12,13 @@
   See who is online, copy an address, SSH in, send a file, or publish this Hermes onto the mesh.
   It talks to the Tailscale CLI you already installed. No admin API token. No cloud round trip.
 
-  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY PLUGIN &nbsp;·&nbsp; VERSION 0.0.5</sub>
+  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY PLUGIN &nbsp;·&nbsp; VERSION 0.0.11</sub>
 
   <br /><br />
 
   [See the roster](#the-tailnet-in-the-sidebar) &nbsp;·&nbsp; [Install it](#make-it-yours) &nbsp;·&nbsp; [How it talks to Tailscale](#privacy-you-can-explain-in-one-breath)
 
-  <img width="1453" height="884" alt="demo" src="https://github.com/user-attachments/assets/28516903-8f3a-42a1-9a9d-823981272073" />
+  <img width="1440" height="858" alt="Tailscale devices in the redesigned Hermes Desktop (sample tailnet)" src="assets/desktop-redesign.png" />
 
 </div>
 
@@ -126,6 +126,13 @@ Removing the plugin file does not log you out of Tailscale or delete Hermes sess
 ## Compatibility
 
 Hermes Tailscale uses the desktop plugin SDK and `host.request('shell.exec')`. SSH and Taildrop progress use `window.hermesDesktop.terminal` when this Desktop build has it.
+
+Since 0.0.11 the plugin reads `window.hermesDesktop` in one place and keeps only three doors the plugin SDK has no route for:
+
+- `terminal` (start, attach, write, resize, onData, onExit, dispose) for SSH and Taildrop sends. The missing SDK hook is `ctx.terminal`.
+- `desktopPluginsRoot` and `readFileText` for the status cache. `shell.exec` keeps only the last 4 KB of output, and `ctx.files` does not tell the shell where its data folder is. Either the data folder path or `shell.exec` output past 4 KB would remove this door.
+
+Current gateways run `shell.exec` only for an open chat. With no chat open, the page says so and offers to open the chat list. In the redesigned Desktop the plugin uses the redesign's words (chat, machine).
 
 | Platform | Tailscale CLI | PTY shell | Status |
 | --- | --- | --- | --- |
@@ -269,4 +276,4 @@ the dependency lockfile. CI verifies them with
 `npx playwright install chromium` and `npm run test:browser`. The test uses the
 packaged terminal with external requests blocked and checks rendering, keyboard
 input, resizing, and disposal. Catalog packaging
-releases use `catalog-v0.0.6` and are not marked as the latest standalone release.
+releases use `catalog-v0.0.11` and are not marked as the latest standalone release.

@@ -24,7 +24,7 @@ const PLUGIN_NAME = 'Tailscale'
 // Remote gateways: shell commands follow the connected host's OS (probed once
 // per connection). POSIX hosts stream status JSON in chunks; the desktop
 // cache file is local-only. Desktop terminal commands keep the desktop OS.
-const VERSION = '0.0.6'
+const VERSION = '0.0.11'
 const ROUTE = '/tailscale'
 const PAGE_POLL_MS = 8 * 1000
 const BAR_POLL_MS = 60 * 1000
@@ -515,10 +515,42 @@ function remoteStatusRemoveCommand(path) {
   return `rm -f ${quoteShell(path, 'linux')}`
 }
 
+let i18n = null
+
+// Copy that names Hermes nouns. The redesigned shell calls a gateway a
+// machine and a session a chat; the layer below holds only those strings.
+const EN = {
+  needsChat: 'Open a local Hermes chat, then refresh Tailscale. This gateway requires a session for shell commands.',
+  needsChatTitle: 'Open a chat first',
+  openChats: 'Open sessions',
+  remoteSend: 'Sending a file needs the in-app terminal when Hermes is connected to a remote gateway.',
+  gatewayBody: 'shell.exec runs on the Hermes gateway. Connect Desktop to a local or remote serve, then refresh.',
+  windowsRemote: 'A remote Windows gateway cannot stream the full status. Use the local connection, or a Linux or macOS gateway.'
+}
+const EN_REDESIGN = {
+  needsChat: 'Open a chat on this device, then refresh Tailscale. This machine runs shell commands only for an open chat.',
+  openChats: 'Open chats',
+  remoteSend: 'Sending a file needs the in-app terminal when Hermes is connected to a remote machine.',
+  gatewayBody: 'Tailscale commands run on the machine Hermes is connected to. Connect a machine, then refresh.',
+  windowsRemote: 'A remote Windows machine cannot stream the full status. Use this device, or a Linux or macOS machine.'
+}
+
+// Module-level copy. ctx.i18n.t follows the active shell; older Desktop
+// builds without plugin i18n get the English base.
+function tr(key) {
+  try {
+    const value = i18n && typeof i18n.t === 'function' ? i18n.t(key) : ''
+    if (typeof value === 'string' && value && value !== key) return value
+  } catch {
+    /* fall through */
+  }
+  return EN[key] || key
+}
+
 function remotePartialStatusMessage(kind) {
   const head = 'The connected host returned only part of the Tailscale status (Hermes caps a shell response at about 4 KB).'
   if (kind === 'windows') {
-    return `${head} A remote Windows gateway cannot stream the full status. Use the local connection, or a Linux or macOS gateway.`
+    return `${head} ${tr('windowsRemote')}`
   }
   return `${head} Reading it in chunks also failed on that host.`
 }
@@ -621,7 +653,8 @@ function rowStatus(row) {
   return row.lastSeen || 'offline'
 }
 
-function rowGrid(showOwner) {
+function rowGrid(showOwner, compact) {
+  if (compact) return '14px minmax(0, 1fr) 120px minmax(64px, auto)'
   return showOwner
     ? '14px minmax(140px, 1.8fr) 76px minmax(88px, 0.9fr) 132px minmax(92px, 0.9fr)'
     : '14px minmax(160px, 2fr) 76px 132px minmax(100px, 1fr)'
@@ -1137,8 +1170,37 @@ function go(route) {
   if (typeof host.navigate === 'function') host.navigate(route)
 }
 
+// The only read of window.hermesDesktop, narrowed to the three doors the
+// plugin SDK has no route for. Each one names the hook that would replace it:
+// - terminal: a PTY on this desktop for `tailscale ssh` and Taildrop sends.
+//   Missing hook: ctx.terminal (start, attach, write, resize, onData, onExit,
+//   dispose).
+// - desktopPluginsRoot + readFileText: the full status cache. shell.exec keeps
+//   only the last 4 KB of stdout, so the CLI writes the status to a file and
+//   the plugin reads it back. ctx.files has a data folder but does not give
+//   its absolute path, so the shell cannot write there. Missing hook: the
+//   ctx.files data folder path, or shell.exec output past 4 KB.
+// Built per call so a reloaded shell is picked up.
 function desktop() {
-  return typeof window !== 'undefined' ? window.hermesDesktop : null
+  const bridge = typeof window !== 'undefined' ? window.hermesDesktop : null
+  if (!bridge) return null
+  const bound = (owner, name) => (owner && typeof owner[name] === 'function' ? owner[name].bind(owner) : undefined)
+  const pty = bridge.terminal
+  return Object.freeze({
+    desktopPluginsRoot: bound(bridge, 'desktopPluginsRoot'),
+    readFileText: bound(bridge, 'readFileText'),
+    terminal: pty
+      ? Object.freeze({
+          start: bound(pty, 'start'),
+          attach: bound(pty, 'attach'),
+          write: bound(pty, 'write'),
+          resize: bound(pty, 'resize'),
+          onData: bound(pty, 'onData'),
+          onExit: bound(pty, 'onExit'),
+          dispose: bound(pty, 'dispose')
+        })
+      : undefined
+  })
 }
 
 // Canonical shell.exec refuses { command } with invalid_params until it has a
@@ -1170,16 +1232,26 @@ function shellMissingSession(error) {
   return /invalid[ _]params/i.test(text)
 }
 
+// True after shell.exec refused for want of a chat; the empty state then
+// offers to open the chat list. Every change comes with a new $snap, which
+// re-renders the empty state.
+let needsChat = false
+
 async function runShell(command) {
   try {
-    return await host.request('shell.exec', { command })
+    const result = await host.request('shell.exec', { command })
+    needsChat = false
+    return result
   } catch (error) {
     if (!shellMissingSession(error)) throw error
     const sessionId = shellSessionId()
     if (!sessionId) {
-      throw new Error('Open a local Hermes chat, then refresh Tailscale. This gateway requires a session for shell commands.')
+      needsChat = true
+      throw new Error(tr('needsChat'))
     }
-    return host.request('shell.exec', { command, session_id: sessionId })
+    const result = await host.request('shell.exec', { command, session_id: sessionId })
+    needsChat = false
+    return result
   }
 }
 
@@ -1252,7 +1324,6 @@ async function terminalBin(kind) {
   return probeBinary(kind)
 }
 
-const REMOTE_SEND_MESSAGE = 'Sending a file needs the in-app terminal when Hermes is connected to a remote gateway.'
 
 // Only used on remote connections, so the messages name the connected host.
 function statusCliFailure(result) {
@@ -1950,7 +2021,7 @@ async function sendFilePty(bin, kind, filePath, dest) {
   const session = await bridge.terminal.start({ cols: 100, rows: 24 })
   const id = session && session.id
   if (!id) {
-    if (currentConnectionKey() !== 'local') finishSend({ state: 'err', text: REMOTE_SEND_MESSAGE })
+    if (currentConnectionKey() !== 'local') finishSend({ state: 'err', text: tr('remoteSend') })
     else await sendFileShell(bin, kind, filePath, dest)
     return
   }
@@ -2000,7 +2071,7 @@ async function sendFilePty(bin, kind, filePath, dest) {
     const attached = await bridge.terminal.attach(id)
     if (!attached) {
       stopSendPty()
-      if (currentConnectionKey() !== 'local') finishSend({ state: 'err', text: REMOTE_SEND_MESSAGE })
+      if (currentConnectionKey() !== 'local') finishSend({ state: 'err', text: tr('remoteSend') })
       else await sendFileShell(bin, kind, filePath, dest)
       return
     }
@@ -2058,7 +2129,7 @@ async function sendFile(row) {
     probed = await terminalBin(kind)
   } else {
     if (currentConnectionKey() !== 'local') {
-      say(REMOTE_SEND_MESSAGE)
+      say(tr('remoteSend'))
       return
     }
     kind = platformKind()
@@ -3011,7 +3082,16 @@ function Dot({ on }) {
   })
 }
 
+function useTr() {
+  const t = typeof sdk.usePluginI18n === 'function' ? sdk.usePluginI18n(PLUGIN_ID) : null
+  return key => {
+    const value = t ? t(key) : ''
+    return typeof value === 'string' && value && value !== key ? value : EN[key] || key
+  }
+}
+
 function EmptyState({ snap }) {
+  const t = useTr()
   const kind = snap.kind
   const statusKind = snap.kind === 'ready' ? emptyKind(snap.status) : kind
   const authUrl = snap.status && snap.status.authUrl
@@ -3033,7 +3113,11 @@ function EmptyState({ snap }) {
     actions = [{ label: 'Open local UI', run: () => openUrl(QUAD100_URL) }]
   } else if (kind === 'gateway') {
     title = 'Hermes is not connected'
-    body = 'shell.exec runs on the Hermes gateway. Connect Desktop to a local or remote serve, then refresh.'
+    body = t('gatewayBody')
+  } else if (kind === 'error' && needsChat) {
+    title = t('needsChatTitle')
+    body = t('needsChat')
+    actions = [{ label: t('openChats'), run: () => go('/') }]
   } else if (kind === 'denied') {
     title = 'No permission'
     body = 'This Windows session is not the one that owns Tailscale, or the daemon refused the CLI.'
@@ -3092,7 +3176,18 @@ function MetaLine({ label, children }) {
   })
 }
 
-function MachineRow({ row, open, onToggle, showOwner }) {
+// Narrow pages drop the OS and owner columns (both stay in the expanded row).
+const COMPACT_PAGE = 820
+const $noViewport = atom(null)
+
+function useCompactPage() {
+  const signal = host && host.state && host.state.viewport
+  const viewport = useValue(signal && typeof signal.get === 'function' ? signal : $noViewport)
+  return !!(viewport && (viewport.narrow || (Number(viewport.width) > 0 && viewport.width < COMPACT_PAGE)))
+}
+
+function MachineRow({ row, open, onToggle, showOwner: ownerColumn, compact }) {
+  const showOwner = ownerColumn && !compact
   const ping = useValue($ping)
   const pingState = ping[row.id]
   const send = useValue($send)
@@ -3112,7 +3207,7 @@ function MachineRow({ row, open, onToggle, showOwner }) {
         'aria-expanded': open,
         style: {
           display: 'grid',
-          gridTemplateColumns: rowGrid(showOwner),
+          gridTemplateColumns: rowGrid(showOwner, compact),
           gap: 12,
           alignItems: 'center',
           width: '100%',
@@ -3148,7 +3243,7 @@ function MachineRow({ row, open, onToggle, showOwner }) {
                 : null
             ]
           }),
-          jsx('span', { style: { fontSize: '0.8125rem', color: text.tertiary }, children: row.os }),
+          compact ? null : jsx('span', { style: { fontSize: '0.8125rem', color: text.tertiary }, children: row.os }),
           showOwner
             ? jsx('span', {
                 style: {
@@ -3193,6 +3288,8 @@ function MachineRow({ row, open, onToggle, showOwner }) {
               borderTop: '1px solid var(--ui-stroke-secondary)'
             },
             children: [
+              compact ? jsx(MetaLine, { label: 'OS', children: row.os || '—' }) : null,
+              compact && ownerColumn ? jsx(MetaLine, { label: 'Owner', children: row.owner || '—' }) : null,
               jsx(MetaLine, { label: 'MagicDNS', children: row.dns || '—' }),
               row.hostName && row.hostName !== row.label
                 ? jsx(MetaLine, { label: 'Hostname', children: row.hostName })
@@ -3285,7 +3382,9 @@ function MachineRow({ row, open, onToggle, showOwner }) {
 function PluginPageContent() {
   const snap = useValue($snap)
   const showShared = useValue($showShared)
-  const showOwner = useValue($showOwner)
+  const ownerColumn = useValue($showOwner)
+  const compact = useCompactPage()
+  const showOwner = ownerColumn && !compact
   const [openId, setOpenId] = useState('')
   const [exitOpen, setExitOpen] = useState(false)
   const [acctOpen, setAcctOpen] = useState(false)
@@ -3611,12 +3710,12 @@ function PluginPageContent() {
         children: vacant
           ? jsx(EmptyState, { snap })
           : jsxs('div', {
-              style: { minWidth: showOwner ? 720 : 560, display: 'flex', flexDirection: 'column', gap: 8 },
+              style: { minWidth: compact ? 0 : showOwner ? 720 : 560, display: 'flex', flexDirection: 'column', gap: 8 },
               children: [
                 jsxs('div', {
                   style: {
                     display: 'grid',
-                    gridTemplateColumns: rowGrid(showOwner),
+                    gridTemplateColumns: rowGrid(showOwner, compact),
                     gap: 12,
                     padding: '0 14px 6px',
                     fontSize: '0.75rem',
@@ -3625,7 +3724,7 @@ function PluginPageContent() {
                   children: [
                     jsx('span', { children: '' }),
                     jsx('span', { children: 'Name' }),
-                    jsx('span', { children: 'OS' }),
+                    compact ? null : jsx('span', { children: 'OS' }),
                     showOwner ? jsx('span', { children: 'Owner' }) : null,
                     jsx('span', { children: 'IPv4' }),
                     jsx('span', { style: { textAlign: 'right' }, children: 'Status' })
@@ -3636,7 +3735,8 @@ function PluginPageContent() {
                     MachineRow,
                     {
                       row,
-                      showOwner,
+                      showOwner: ownerColumn,
+                      compact,
                       open: openId === row.id,
                       onToggle: () => {
                         tap()
@@ -3970,6 +4070,8 @@ export default {
     desktopUpdater.register(ctx);
     storage = ctx.storage || null
     os = ctx.os || null
+    i18n = ctx.i18n || null
+    if (i18n && typeof i18n.register === 'function') i18n.register({ en: EN }, { redesign: { en: EN_REDESIGN } })
     $showShared.set(!!stored('showShared', false))
     $showOwner.set(!!stored('showOwner', false))
 
