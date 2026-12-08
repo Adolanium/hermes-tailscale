@@ -122,3 +122,37 @@ test('actual command-not-found results still report a missing binary', async () 
   const run = runtime(async () => ({ code: 127, stderr: 'command not found' }))
   assert.equal((await run.probeBinary('darwin')).kind, 'missing')
 })
+
+test('the desktop bridge is narrowed to the terminal and the cache-file reader', () => {
+  const calls = []
+  const terminal = {
+    start: async () => ({ id: 't1' }),
+    write: () => calls.push('write'),
+    resize: () => {},
+    onData: () => () => {},
+    onExit: () => () => {},
+    dispose: async () => {},
+    secret: () => 'no'
+  }
+  const context = vm.createContext({
+    window: {
+      hermesDesktop: {
+        terminal,
+        readFileText: async () => ({ text: '{}' }),
+        desktopPluginsRoot: async () => '/plugins',
+        writeTextFile: async () => {},
+        api: async () => ({})
+      }
+    }
+  })
+  const start = source.indexOf('function desktop() {')
+  vm.runInContext(`${source.slice(start, source.indexOf('\n}\n', start) + 3)}\nglobalThis.bridge = desktop();`, context)
+  const bridge = context.bridge
+  assert.deepEqual(Object.keys(bridge).sort(), ['desktopPluginsRoot', 'readFileText', 'terminal'])
+  assert.equal(bridge.writeTextFile, undefined)
+  assert.equal(bridge.api, undefined)
+  assert.equal(bridge.terminal.secret, undefined)
+  assert.equal(Object.isFrozen(bridge) && Object.isFrozen(bridge.terminal), true)
+  bridge.terminal.write('t1', 'x')
+  assert.deepEqual(calls, ['write'])
+})
