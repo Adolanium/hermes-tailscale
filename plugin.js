@@ -3572,7 +3572,8 @@ function PluginPageContent() {
           display: 'flex',
           alignItems: 'baseline',
           gap: 10,
-          padding: '10px 16px 8px',
+          padding: '10px calc(16px + var(--window-controls-right, 0px)) 8px 16px',
+          flexWrap: 'wrap',
           borderBottom: '1px solid var(--ui-stroke-secondary)'
         },
         children: [
