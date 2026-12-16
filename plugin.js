@@ -21,10 +21,12 @@ const PLUGIN_ID = 'hermes-tailscale'
 const PLUGIN_NAME = 'Tailscale'
 // 0.0.6: atomic status-cache write (mkdir + unique tmp + rename), reason-
 // returning cache read, one rebuild retry, precise cache errors.
+// 0.0.12: a status over the desktop reader's 512 KB limit is split into parts
+// on POSIX and joined, so large tailnets keep their peer list.
 // Remote gateways: shell commands follow the connected host's OS (probed once
 // per connection). POSIX hosts stream status JSON in chunks; the desktop
 // cache file is local-only. Desktop terminal commands keep the desktop OS.
-const VERSION = '0.0.11'
+const VERSION = '0.0.12'
 const ROUTE = '/tailscale'
 const PAGE_POLL_MS = 8 * 1000
 const BAR_POLL_MS = 60 * 1000
@@ -346,7 +348,88 @@ function removeCacheArtifactsCommand(outPath, kind) {
   if (kind === 'windows') {
     return `${removeCacheCommand(outPath, kind)} & cmd /c del /q ${quoteShell(tmpPattern, kind)}`
   }
-  return `rm -f ${quoteShell(outPath, kind)} ${quoteShell(`${outPath}.tmp-`, kind)}*`
+  return `rm -f ${quoteShell(outPath, kind)} ${quoteShell(`${outPath}.tmp-`, kind)}* ${quoteShell(`${outPath}.part-`, kind)}*`
+}
+
+// --- status cache in parts -------------------------------------------------
+//
+// The desktop reader returns at most 512 KB of a file. A tailnet with a few
+// hundred peers (Mullvad exit nodes, for one) writes a larger status than
+// that. On POSIX the plugin then splits the cache file into parts, reads each
+// part through the same reader and joins them.
+//
+// The split is on line boundaries, never bytes: every part is decoded on its
+// own, and a cut inside a multi-byte character would corrupt it. The CLI
+// pretty-prints, so lines are short. Parts carry the write's unique token, so
+// two polls never read each other's, and the joined text must have exactly the
+// byte count the shell reported or it is rejected.
+//
+// Windows has no built-in tool that splits a file from both cmd.exe and
+// PowerShell, so a status over the limit stays self-only there.
+const CACHE_PART_TARGET_BYTES = 256 * 1024
+const CACHE_PARTS_MAX_BYTES = 8 * 1024 * 1024
+const CACHE_PARTS_MAX = 64
+
+function cachePartPrefix(outPath, token) {
+  return `${String(outPath || '')}.part-${String(token || '')}-`
+}
+
+// split(1) names its output aa, ab, ... zz.
+function cachePartSuffix(index) {
+  const i = Number(index)
+  if (!Number.isInteger(i) || i < 0 || i >= 26 * 26) return ''
+  return String.fromCharCode(97 + Math.floor(i / 26)) + String.fromCharCode(97 + (i % 26))
+}
+
+// Prints the cache file's line count, then its byte count.
+function cacheMeasureCommand(outPath) {
+  const file = quoteShell(outPath, 'linux')
+  return `wc -l < ${file} && wc -c < ${file}`
+}
+
+function parseCacheMeasure(stdout) {
+  const nums = String(stdout || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+  if (nums.length !== 2 || !nums.every(n => /^\d+$/.test(n))) return null
+  const lines = Number(nums[0])
+  const bytes = Number(nums[1])
+  if (!Number.isSafeInteger(lines) || !Number.isSafeInteger(bytes)) return null
+  return { lines, bytes }
+}
+
+// Lines per part so that an average part is half the reader's limit. Returns
+// 0 when splitting cannot help: nothing to split, more than the plugin will
+// join, or lines so long that one of them could fill a part by itself.
+function cachePartLines(lines, bytes) {
+  if (!Number.isSafeInteger(lines) || !Number.isSafeInteger(bytes)) return 0
+  if (lines < 2 || bytes < 1 || bytes > CACHE_PARTS_MAX_BYTES) return 0
+  const perPart = Math.floor((lines * CACHE_PART_TARGET_BYTES) / bytes)
+  return perPart >= 16 ? perPart : 0
+}
+
+// Splits the cache into 0600 parts and prints their total byte count.
+function cacheSplitCommand(outPath, prefix, linesPerPart) {
+  const n = Number(linesPerPart)
+  if (!Number.isInteger(n) || n < 1) return ''
+  const parts = `${quoteShell(prefix, 'linux')}*`
+  return `umask 077 && split -l ${n} ${quoteShell(outPath, 'linux')} ${quoteShell(prefix, 'linux')} && cat ${parts} | wc -c`
+}
+
+function parseCacheSplit(stdout) {
+  const text = String(stdout || '').trim()
+  if (!/^\d+$/.test(text)) return -1
+  const bytes = Number(text)
+  return Number.isSafeInteger(bytes) ? bytes : -1
+}
+
+function removeCachePartsCommand(prefix) {
+  return `rm -f ${quoteShell(prefix, 'linux')}*`
+}
+
+function utf8Length(text) {
+  return new TextEncoder().encode(String(text || '')).length
 }
 
 // Maps a rejected bridge read to a stable reason. The messages come from the
@@ -1529,8 +1612,61 @@ async function cacheWriteReadCycle(bin, outPath, kind) {
     }
     return { text: '', reason: 'write', detail: firstLine(redirected.stderr || redirected.stdout, 160) }
   }
-  const read = await readCacheFile(outPath)
+  let read = await readCacheFile(outPath)
+  if (read.reason === 'too-large' && kind !== 'windows') {
+    const joined = await readCacheInParts(outPath)
+    if (joined.reason === 'ok') read = joined
+    else if (joined.detail) read = { text: '', reason: 'too-large', detail: joined.detail }
+  }
   return { text: read.text, reason: read.reason, detail: read.detail }
+}
+
+// The cache file is over the desktop reader's limit: split it, read the parts
+// and join them. Any failure keeps the 'too-large' reason, so the caller falls
+// back to the self-only status as before. Gateway failures propagate.
+async function readCacheInParts(outPath) {
+  const failed = detail => ({ text: '', reason: 'too-large', detail })
+  const measured = await runShell(cacheMeasureCommand(outPath))
+  const size = measured && !measured.code ? parseCacheMeasure(measured.stdout) : null
+  if (!size) return failed('the cache file could not be measured')
+  const linesPerPart = cachePartLines(size.lines, size.bytes)
+  if (!linesPerPart) return failed('the cache file cannot be split into readable parts')
+  const prefix = cachePartPrefix(outPath, cacheTmpToken())
+  try {
+    const split = await runShell(cacheSplitCommand(outPath, prefix, linesPerPart))
+    const total = split && !split.code ? parseCacheSplit(split.stdout) : -1
+    if (total < 1 || total > CACHE_PARTS_MAX_BYTES) return failed('the cache file could not be split')
+    const texts = []
+    let read = 0
+    for (let i = 0; i < CACHE_PARTS_MAX && read < total; i += 1) {
+      const part = await readCachePart(prefix + cachePartSuffix(i))
+      if (part === null) break
+      texts.push(part)
+      read += utf8Length(part)
+    }
+    if (read !== total) return failed('the cache parts did not add up to the whole file')
+    const verdict = cacheReadVerdict({ text: texts.join('') })
+    return verdict.reason === 'ok' ? verdict : failed(verdict.detail)
+  } finally {
+    try {
+      await runShell(removeCachePartsCommand(prefix))
+    } catch {
+      /* best effort */
+    }
+  }
+}
+
+// One part's text, or null when it is missing, clipped or unreadable.
+async function readCachePart(path) {
+  const bridge = desktop()
+  if (!bridge || typeof bridge.readFileText !== 'function') return null
+  try {
+    const result = await bridge.readFileText(path)
+    if (!result || result.truncated || typeof result.text !== 'string' || !result.text) return null
+    return result.text
+  } catch {
+    return null
+  }
 }
 
 // The cache route with the documented one-shot recovery: when the write
@@ -3436,7 +3572,8 @@ function PluginPageContent() {
           display: 'flex',
           alignItems: 'baseline',
           gap: 10,
-          padding: '10px 16px 8px',
+          padding: '10px calc(16px + var(--window-controls-right, 0px)) 8px 16px',
+          flexWrap: 'wrap',
           borderBottom: '1px solid var(--ui-stroke-secondary)'
         },
         children: [
@@ -4169,6 +4306,14 @@ export const __test = {
   removeCacheCommand,
   atomicStatusRedirectCommand,
   removeCacheArtifactsCommand,
+  cachePartPrefix,
+  cachePartSuffix,
+  cacheMeasureCommand,
+  parseCacheMeasure,
+  cachePartLines,
+  cacheSplitCommand,
+  parseCacheSplit,
+  removeCachePartsCommand,
   cacheDirPath,
   cacheTmpToken,
   cacheTmpPath,

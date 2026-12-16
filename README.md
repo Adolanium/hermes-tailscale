@@ -12,7 +12,7 @@
   See who is online, copy an address, SSH in, send a file, or publish this Hermes onto the mesh.
   It talks to the Tailscale CLI you already installed. No admin API token. No cloud round trip.
 
-  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY PLUGIN &nbsp;·&nbsp; VERSION 0.0.11</sub>
+  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY PLUGIN &nbsp;·&nbsp; VERSION 0.0.12</sub>
 
   <br /><br />
 
@@ -114,6 +114,8 @@ No Tailscale API key. No account token stored by the plugin. SSH usernames are a
 
 **The status cache.** On a local gateway, `tailscale status --json` is longer than the 4k `shell.exec` stdout cap, so the plugin writes it to `status-cache.json` next to `plugin.js` and reads it back. That file holds what `tailscale status` shows: device names, tailnet IPs, owners, tags, OS, and last-seen times. It is rewritten on every poll (8s on the page, 60s otherwise), created `0600` on macOS and Linux, relies on the user-only profile ACL on Windows, and is deleted when the plugin unloads or Hermes quits cleanly. If Hermes crashes it stays until the next run overwrites it. Delete it by hand any time; the plugin recreates it.
 
+The desktop reads at most 512 KB of a file. A tailnet with a few hundred peers (Mullvad exit nodes, for one) writes more than that, so on macOS and Linux the plugin then splits the cache into `status-cache.json.part-*` files next to it, each `0600`, reads them in turn, and deletes them straight after. On Windows a status over the limit shows this device only.
+
 A remote gateway does not use that desktop file. On Linux and macOS the plugin writes the status to a short-lived `0600` temp file on the gateway, reads it back in chunks, and deletes the file (leftovers older than two minutes are swept on the next read). A remote Windows gateway, or any route whose cache or chunked read fails, asks for this device only (`tailscale status --json --peers=false`), which fits in one shell response. The card then shows `ts on` instead of a peer count, and the page says the peer list is unavailable and why.
 
 - **Local CLI.** Roster, ping, serve, exit node, account switch, and Taildrop all exec the installed client.
@@ -165,6 +167,8 @@ Each tagged release lists the Hermes Desktop and Tailscale versions it was teste
 ## Thanks
 
 Thanks to @daveey for making the inline status route ask for this device only, so a large tailnet no longer costs the gateway a full `status --json` on every poll (#15).
+
+Thanks to @cortexuvula for tracking down why a tailnet with Mullvad exit nodes lost its peer list: the status was over the desktop reader's 512 KB limit (#17).
 
 ## License
 
@@ -276,4 +280,4 @@ the dependency lockfile. CI verifies them with
 `npx playwright install chromium` and `npm run test:browser`. The test uses the
 packaged terminal with external requests blocked and checks rendering, keyboard
 input, resizing, and disposal. Catalog packaging
-releases use `catalog-v0.0.11` and are not marked as the latest standalone release.
+releases use `catalog-v0.0.12` and are not marked as the latest standalone release.

@@ -95,8 +95,8 @@ test('ensure and replace helpers speak each platform', () => {
   )
 })
 
-test('dispose clears the cache and stale temp siblings', () => {
-  assert.equal(h.removeCacheArtifactsCommand(OUT, 'linux'), `rm -f '${OUT}' '${OUT}.tmp-'*`)
+test('dispose clears the cache, stale temp siblings and stale parts', () => {
+  assert.equal(h.removeCacheArtifactsCommand(OUT, 'linux'), `rm -f '${OUT}' '${OUT}.tmp-'* '${OUT}.part-'*`)
   assert.equal(
     h.removeCacheArtifactsCommand(WIN_OUT, 'windows'),
     `cmd /c del /q "${WIN_OUT}" & cmd /c del /q "${WIN_OUT}.tmp-*"`
