@@ -116,7 +116,7 @@ No Tailscale API key. No account token stored by the plugin. SSH usernames are a
 
 The desktop reads at most 512 KB of a file. A tailnet with a few hundred peers (Mullvad exit nodes, for one) writes more than that, so on macOS and Linux the plugin then splits the cache into `status-cache.json.part-*` files next to it, each `0600`, reads them in turn, and deletes them straight after. On Windows a status over the limit shows this device only.
 
-A remote gateway does not use that desktop file. On Linux and macOS the plugin writes the status to a short-lived `0600` temp file on the gateway, reads it back in chunks, and deletes the file (leftovers older than two minutes are swept on the next read). A remote Windows gateway, or any route whose cache or chunked read fails, asks for this device only (`tailscale status --json --peers=false`), which fits in one shell response. The card then shows `ts on` instead of a peer count, and the page says the peer list is unavailable and why.
+A remote gateway does not use that desktop file. On Linux and macOS the plugin writes the status to a short-lived `0600` temp file on the gateway, reads it back in chunks, and deletes the file (leftovers older than two minutes are swept on the next read). The Hermes webapp in a browser has no desktop bridge, so it cannot use the desktop file either: on a local Linux or macOS gateway it reads the status the same chunked way. A remote Windows gateway, or any route whose cache or chunked read fails, asks for this device only (`tailscale status --json --peers=false`), which fits in one shell response. The card then shows `ts on` instead of a peer count, and the page says the peer list is unavailable and why.
 
 - **Local CLI.** Roster, ping, serve, exit node, account switch, and Taildrop all exec the installed client.
 - **Confirm before write.** Serve, exit node, account switch, and file send ask first.
@@ -169,6 +169,8 @@ Each tagged release lists the Hermes Desktop and Tailscale versions it was teste
 Thanks to @daveey for making the inline status route ask for this device only, so a large tailnet no longer costs the gateway a full `status --json` on every poll (#15).
 
 Thanks to @cortexuvula for tracking down why a tailnet with Mullvad exit nodes lost its peer list: the status was over the desktop reader's 512 KB limit (#17).
+
+Thanks to @voy-u for tracing why the Hermes webapp showed no peers on a local gateway: the status cache needs the Electron desktop bridge, and there was no shell fallback without it (#20).
 
 ## License
 

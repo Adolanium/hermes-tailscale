@@ -1447,30 +1447,32 @@ async function sweepRemoteStatusFiles() {
   }
 }
 
-// Full `tailscale status --json` from a remote POSIX gateway. Returns
-// `{ text }` for the caller to validate, or `{ snapshot }` when the CLI
-// itself failed (daemon down, binary missing). When no temp file could be
-// made, or a chunk cannot be read (missing tool, clipped output), it falls
-// back to one inline response. The temp file is removed whenever a path
+// Full `tailscale status --json` through shell.exec alone, in chunks: write
+// it to a temp file, read it back base64 in slices that fit one response,
+// join them. Needs only POSIX tools on the shell host, so it serves a remote
+// POSIX gateway and a local gateway with no desktop bridge (the browser
+// webapp, issue #20). Returns `{ text }` for the caller to validate,
+// `{ cliFailure }` with the shell result when the CLI itself failed (daemon
+// down, binary missing), `{ tooLarge: true }` past REMOTE_STATUS_MAX_BYTES,
+// or null when no temp file could be made or a chunk could not be read
+// (missing tool, clipped output). The temp file is removed whenever a path
 // came back, including on failure.
-async function readRemotePosixStatus(bin, kind) {
+async function readChunkedPosixStatus(bin, kind) {
   let info = null
   await sweepRemoteStatusFiles()
   try {
     const capture = await runShell(remoteStatusCaptureCommand(bin, kind))
     info = parseRemoteStatusCapture(capture && capture.stdout)
-    if (!info) return readInlineStatus(bin, kind)
-    if (!capture || capture.code) return { snapshot: statusCliFailure(capture) }
-    if (info.size > REMOTE_STATUS_MAX_BYTES) {
-      return { snapshot: { kind: 'error', message: 'Tailscale status on the connected host is too large to read.' } }
-    }
+    if (!info) return null
+    if (!capture || capture.code) return { cliFailure: capture }
+    if (info.size > REMOTE_STATUS_MAX_BYTES) return { tooLarge: true }
     const parts = []
     for (let offset = 1; offset <= info.size; offset += REMOTE_STATUS_CHUNK) {
       const count = Math.min(REMOTE_STATUS_CHUNK, info.size - offset + 1)
       const command = remoteStatusChunkCommand(info.path, offset, count)
       const chunk = command ? await runShell(command) : null
       const bytes = chunk && !chunk.code ? base64ToBytes(chunk.stdout) : null
-      if (!bytes || bytes.length !== count) return readInlineStatus(bin, kind)
+      if (!bytes || bytes.length !== count) return null
       parts.push(bytes)
     }
     return { text: new TextDecoder().decode(concatBytes(parts)) }
@@ -1484,6 +1486,19 @@ async function readRemotePosixStatus(bin, kind) {
       }
     }
   }
+}
+
+// Full status from a remote POSIX gateway. Returns `{ text }` or
+// `{ snapshot }` when the CLI failed or the status is too large. When the
+// chunked read is not possible it falls back to one inline response.
+async function readRemotePosixStatus(bin, kind) {
+  const got = await readChunkedPosixStatus(bin, kind)
+  if (!got) return readInlineStatus(bin, kind)
+  if (got.cliFailure) return { snapshot: statusCliFailure(got.cliFailure) }
+  if (got.tooLarge) {
+    return { snapshot: { kind: 'error', message: 'Tailscale status on the connected host is too large to read.' } }
+  }
+  return { text: got.text }
 }
 
 // One inline response: the only route on a remote Windows gateway and the
@@ -1743,6 +1758,14 @@ async function loadSnapshot() {
         rawText = cycle.text
         cacheReason = cycle.reason
         cacheDetail = cycle.detail
+      } else if (kind !== 'windows') {
+        // No desktop bridge, so no cache path: the browser webapp, or a shell
+        // without desktopPluginsRoot (issue #20). shell.exec still works, so
+        // read the full status in chunks the way a remote POSIX gateway does.
+        // A CLI failure or anything else unusable falls through to the
+        // self-only route below, which reports it with this machine's wording.
+        const got = await readChunkedPosixStatus(probed.bin, kind)
+        if (got && typeof got.text === 'string') rawText = got.text
       }
       if (!looksCompleteJson(rawText)) {
         // The inline route returns the last 4,000 chars of stdout, so the full
