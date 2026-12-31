@@ -21,6 +21,14 @@ class CatalogPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             strip_updater("export default {};", config["updater"])
 
+    def test_python_entry_point_uses_the_hermes_sdk(self):
+        source = (ROOT / "catalog/__init__.py").read_text(encoding="utf-8")
+        self.assertIn("from hermes_sdk import Plugin", source)
+        self.assertIn("plugin = Plugin()", source)
+        self.assertNotIn("def register", source)
+        # hermes_sdk first shipped in Hermes 1.1.0; an older Hermes must keep the version it has.
+        self.assertIn('requires_hermes: ">=1.1.0"', (ROOT / "catalog/plugin.yaml").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

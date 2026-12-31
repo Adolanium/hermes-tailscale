@@ -31,6 +31,14 @@ def manifest_yaml(manifest):
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Hermes installs and loads the package through this file. It declares no Agent tools or hooks.
+ENTRY_POINT = '''"""Desktop package. Electron loads desktop/plugin.js."""
+
+from hermes_sdk import Plugin
+
+plugin = Plugin()
+'''
+
 
 def bundle_terminal(source):
     # Replace the standalone network loader with the reviewed static dependency.
@@ -67,13 +75,14 @@ def build(check=False):
         "name": name, "version": config["version"],
         "description": config["description"], "author": "Adolanium",
         "manifest_version": 1, "kind": "standalone",
+        "requires_hermes": ">=1.1.0",
         "provides_tools": [], "provides_hooks": [],
         "provides_middleware": [], "requires_env": [],
     }
     # JSON is valid YAML and needs no Python YAML dependency.
     outputs = {
         "catalog/plugin.yaml": manifest_yaml(manifest),
-        "catalog/__init__.py": '"""Desktop package. Electron loads desktop/plugin.js."""\n\n\ndef register(ctx):\n    """No Agent tools or hooks; enable the Desktop component in Capabilities."""\n',
+        "catalog/__init__.py": ENTRY_POINT,
         "catalog/desktop/plugin.js": source,
         "catalog/THIRD_PARTY_NOTICES.md": "# Bundled terminal dependency\n\n@xterm/xterm 5.5.0 (MIT) is statically bundled into desktop/plugin.js.\n\n" + (ROOT / "node_modules/@xterm/xterm/LICENSE").read_text(encoding="utf-8"),
     }
