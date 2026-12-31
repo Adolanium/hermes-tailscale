@@ -258,7 +258,7 @@ hermes plugins install Adolanium/hermes-tailscale/catalog
 
 Restart Hermes Desktop or rescan plugins, then enable the Desktop component in
 Capabilities > Plugins. This package adds no Agent tools, hooks, or middleware.
-It requires Hermes Desktop with combined-package support. On a remote backend,
+It requires Hermes 1.1.0 or later. On a remote backend,
 the Desktop component must also be installed on the machine running the app.
 
 The existing root `plugin.js` remains the standalone distribution. Keep one
@@ -282,4 +282,4 @@ the dependency lockfile. CI verifies them with
 `npx playwright install chromium` and `npm run test:browser`. The test uses the
 packaged terminal with external requests blocked and checks rendering, keyboard
 input, resizing, and disposal. Catalog packaging
-releases use `catalog-v0.0.12` and are not marked as the latest standalone release.
+releases use `catalog-v0.0.13` and are not marked as the latest standalone release.
